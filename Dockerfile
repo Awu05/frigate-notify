@@ -1,18 +1,32 @@
-FROM golang:1.25-alpine AS build
+# syntax=docker/dockerfile:1
+
+# Cross-compilation helpers: lets us build arm64 (and other) binaries natively on the
+# build host instead of compiling the whole app under QEMU emulation
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.6.1 AS xx
+
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+COPY --from=xx / /
+
+# clang/lld for cross-compiling CGO, tzdata & certs are copied into the final image
+RUN apk --no-cache add clang lld tzdata ca-certificates
+
+ARG TARGETPLATFORM
+# gcc & musl-dev (for the target architecture) required for matrix support
+RUN xx-apk --no-cache add gcc musl-dev
 
 WORKDIR /app
 
-COPY go.mod /app/
-COPY go.sum /app/
-
-# gcc & musl-dev required for matrix support
-RUN apk --no-cache add tzdata ca-certificates gcc musl-dev
+# Download modules in their own layer so they're cached until go.mod / go.sum change
+COPY go.mod go.sum /app/
 RUN go mod download
 
 COPY . /app/
 
 # Tag goolm & ldflags required for matrix support
-RUN go build -tags "goolm" -a -ldflags '-linkmode external -extldflags "-static"' -o /frigate-notify .
+ENV CGO_ENABLED=1
+RUN --mount=type=cache,target=/root/.cache/go-build,id=go-build-$TARGETPLATFORM \
+    xx-go build -tags "goolm" -trimpath -ldflags '-s -w -linkmode external -extldflags "-static"' -o /frigate-notify . && \
+    xx-verify --static /frigate-notify
 
 FROM scratch
 
