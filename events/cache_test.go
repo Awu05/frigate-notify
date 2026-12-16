@@ -63,12 +63,23 @@ func TestZoneAlreadyAlerted(t *testing.T) {
 		t.Errorf("Expected: false, Got: %v", result)
 	}
 
+	// Checking must not cache the event - zones are only cached once an alert is sent
+	if getCachebyID(event.ID) != nil {
+		t.Error("zoneAlreadyAlerted should not add events to the cache")
+	}
+
+	// Simulate an alert being sent for the current zones
+	setZoneAlerted(event)
+
 	// Test adding new zone to existing event
 	event.CurrentZones = append(event.CurrentZones, "another_zone")
 	result = zoneAlreadyAlerted(event)
 	if result != false {
 		t.Errorf("Expected: false, Got: %v", result)
 	}
+
+	// Simulate an alert being sent for the new zone
+	setZoneAlerted(event)
 
 	// Test event that has already generated alert
 	result = zoneAlreadyAlerted(event)

@@ -37,6 +37,7 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 			Err(err).
 			Msg("Unable to send alert")
 		status.NotifFailure(err.Error())
+		return
 	}
 	defer client.Close(context.TODO())
 
@@ -93,6 +94,7 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 			Err(err).
 			Msg("Unable to send alert")
 		status.NotifFailure(err.Error())
+		return
 	}
 	log.Info().
 		Str("event_id", event.ID).

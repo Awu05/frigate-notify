@@ -266,3 +266,57 @@ func TestSendTestAlertCooldown(t *testing.T) {
 		})
 	}
 }
+
+// Invalid custom templates must not crash the application
+func TestRenderMessageInvalidTemplateFallsBack(t *testing.T) {
+	raw := "<@123> {{ .Label "
+	if got := renderMessage(raw, models.Event{}, "content", "Discord"); got != raw {
+		t.Errorf("expected raw template on parse error, got %q", got)
+	}
+}
+
+func TestRenderMessageExecErrorFallsBack(t *testing.T) {
+	raw := "{{ .DoesNotExist }}"
+	if got := renderMessage(raw, models.Event{}, "title", "Discord"); got != raw {
+		t.Errorf("expected raw template on execution error, got %q", got)
+	}
+}
+
+func TestRenderHTTPKVInvalidTemplateFallsBack(t *testing.T) {
+	list := []map[string]string{{"X-Test": "{{ .Label "}}
+	got := renderHTTPKV(list, models.Event{}, "headers", "Webhook")
+	if len(got) != 1 || got[0]["X-Test"] != "{{ .Label " {
+		t.Errorf("expected raw header value on parse error, got %v", got)
+	}
+}
+
+func TestJoinContent(t *testing.T) {
+	if got := joinContent("", "message"); got != "message" {
+		t.Errorf("expected message only, got %q", got)
+	}
+	if got := joinContent("<@123>", "message"); got != "<@123>\nmessage" {
+		t.Errorf("expected content prepended, got %q", got)
+	}
+}
+
+// setExtras must not modify the caller's zone slice
+func TestSetExtrasDoesNotMutateEventZones(t *testing.T) {
+	zones := make([]string, 1, 4)
+	zones[0] = "zone_b"
+	events := []models.Event{
+		{ID: "a", Zones: zones, CurrentZones: []string{"zone_b"}},
+		{ID: "b", CurrentZones: []string{"zone_a"}},
+	}
+
+	key := setExtras(events)
+
+	if key.Extra.ZoneList != "zone_a, zone_b" {
+		t.Errorf("unexpected zone list: %q", key.Extra.ZoneList)
+	}
+	if len(events[0].Zones) != 1 || events[0].Zones[0] != "zone_b" {
+		t.Errorf("events[0].Zones was modified: %v", events[0].Zones)
+	}
+	if backing := events[0].Zones[:cap(events[0].Zones)]; backing[1] != "" {
+		t.Errorf("events[0].Zones backing array was modified: %v", backing)
+	}
+}

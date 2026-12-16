@@ -62,15 +62,55 @@ func processReview(review models.Review) {
 		}
 	}
 
-	// Retrieve detailed detection information
-	reviewFiltered := false
+	// Retrieve detailed detection information & keep only detections that pass filters
+	detections := selectReviewDetections(review, fetchDetection)
+
+	// Check to make sure at least 1 detection passed filters
+	if len(detections) == 0 {
+		log.Info().
+			Str("review_id", review.ID).
+			Msgf("Review dropped - No events eligible for notification")
+		return
+	}
+
+	// Mark zones as alerted only for detections included in this notification.
+	// Detections that were filtered out are not cached, so they can still alert
+	// later if they move into an allowed zone or gain a matching sub label.
+	for _, detection := range detections {
+		setZoneAlerted(detection)
+	}
+
+	// Send alert with snapshot
+	notifier.SendAlert(detections)
+}
+
+// fetchDetection retrieves detailed information for a single detection from Frigate
+func fetchDetection(id string) (models.Event, error) {
+	var detection models.Event
+	url := fmt.Sprintf("%s/api/events/%s", config.ConfigData.Frigate.Server, id)
+
+	response, err := util.HTTPGet(url, config.ConfigData.Frigate.Insecure, "")
+	if err != nil {
+		config.Internal.Status.Frigate.API = "unreachable"
+		return detection, err
+	}
+	config.Internal.Status.Frigate.API = "ok"
+
+	if err := json.Unmarshal(response, &detection); err != nil {
+		return detection, err
+	}
+	return detection, nil
+}
+
+// selectReviewDetections returns the detections in a review that pass all configured filters.
+// Detections that are filtered out (ex. a car on a blocked zone) are skipped instead of
+// dropping the whole review, so a single filtered object can not suppress an otherwise
+// valid alert.
+func selectReviewDetections(review models.Review, fetch func(string) (models.Event, error)) []models.Event {
 	var detections []models.Event
 	for _, id := range review.Data.Detections {
-		url := fmt.Sprintf("%s/api/events/%s", config.ConfigData.Frigate.Server, id)
-
-		response, err := util.HTTPGet(url, config.ConfigData.Frigate.Insecure, "")
+		detection, err := fetch(id)
 		if err != nil {
-			config.Internal.Status.Frigate.API = "unreachable"
 			log.Error().
 				Err(err).
 				Str("review_id", review.ID).
@@ -78,10 +118,6 @@ func processReview(review models.Review) {
 				Msgf("Unable to retrieve detection information")
 			continue
 		}
-		config.Internal.Status.Frigate.API = "ok"
-
-		var detection models.Event
-		json.Unmarshal(response, &detection)
 
 		// For events collected via API, top-level top_score value is no longer used
 		// So need to replace it with data.top_score value
@@ -94,40 +130,22 @@ func processReview(review models.Review) {
 			waitforLPR(&detection)
 		}
 
-		// Check that event passes configured filters
+		// Check that event passes configured filters, skip it if not
 		detection.CurrentZones = detection.Zones
 		if !checkEventFilters(detection) {
-			reviewFiltered = true
-			break
+			log.Debug().
+				Str("review_id", review.ID).
+				Str("detection_id", detection.ID).
+				Msg("Detection skipped - filtered")
+			continue
 		}
-
-		// Event passed all filters - now mark zone as alerted in cache
-		setZoneAlerted(detection)
 
 		// Add special link to review page
 		detection.Extra.ReviewLink = config.ConfigData.Frigate.PublicURL + "/review?id=" + review.ID
 
 		detections = append(detections, detection)
 	}
-
-	// Check to make sure at least 1 detection passed filters
-	if len(detections) == 0 {
-		log.Info().
-			Str("review_id", review.ID).
-			Msgf("Review dropped - No events eligible for notification")
-		return
-	}
-
-	// If any detection would be filtered, skip notifying on this review
-	if reviewFiltered {
-		log.Info().
-			Str("review_id", review.ID).
-			Msgf("Review dropped - One or more detections are filtered")
-		return
-	}
-
-	// Send alert with snapshot
-	notifier.SendAlert(detections)
+	return detections
 }
 
 func recheckReview(review models.Review) models.Review {
