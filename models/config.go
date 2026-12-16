@@ -144,6 +144,7 @@ type Discord struct {
 	AlertCommon  `koanf:",squash"`
 	Webhook      string `koanf:"webhook" json:"webhook,omitempty" doc:"Discord webhook URL to send alerts" default:""`
 	DisableEmbed bool   `koanf:"disable_embed" json:"disable_embed,omitempty" doc:"Disable sending notification as Discord embedded message"`
+	Content      string `koanf:"content" json:"content,omitempty" doc:"Optional message content sent alongside the alert, such as user or role mentions. Supports template variables" default:""`
 }
 
 type Gotify struct {
