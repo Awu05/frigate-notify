@@ -5,7 +5,7 @@
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.6.1 AS xx
 
 # Static ffmpeg build, used to compress Discord clips that are over the upload limit
-FROM mwader/static-ffmpeg:9.1-1 AS ffmpeg
+FROM mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138 AS ffmpeg
 
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
 COPY --from=xx / /

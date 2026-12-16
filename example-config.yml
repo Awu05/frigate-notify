@@ -185,11 +185,11 @@ alerts:
     disable_embed:
     # Optional message content sent with the alert, ex. user/role mentions: <@USER_ID> or <@&ROLE_ID>
     content:
-    # Set to true to attach the event video clip (playable in Discord) along with the snapshot
+    # Set to true to add the event video clip (playable in Discord) to the alert once it's ready
     send_clip:
-    # Largest clip to upload in MB (Discord allows 10 MB on servers without boosts)
+    # Largest clip to upload in MB (default 20, Discord's default upload limit)
     max_clip_size:
-    # Set to true to re-encode clips over max_clip_size with ffmpeg so they fit, instead of skipping them
+    # Set to true to re-encode clips with ffmpeg if they're over max_clip_size or not H.264/AAC
     compress_clip:
     # Custom notification template, if desired
     template:

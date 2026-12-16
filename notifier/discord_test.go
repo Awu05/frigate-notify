@@ -24,6 +24,8 @@ func serveClip(t *testing.T, size int) {
 // serveClipData starts a fake Frigate server that returns body as the clip for evt-1
 func serveClipData(t *testing.T, body []byte) {
 	t.Helper()
+	resetDiscordClipCache()
+	t.Cleanup(resetDiscordClipCache)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/events/evt-1/clip.mp4" {
 			http.NotFound(w, r)
@@ -55,8 +57,8 @@ func TestGetDiscordClip(t *testing.T) {
 		{name: "under limit", clipSize: mb / 2, maxMB: 1, wantClip: true},
 		{name: "exactly at limit", clipSize: mb, maxMB: 1, wantClip: true},
 		{name: "over limit", clipSize: 2 * mb, maxMB: 1, wantClip: false},
-		{name: "zero uses 10 MB default", clipSize: 9 * mb, maxMB: 0, wantClip: true},
-		{name: "over default", clipSize: 11 * mb, maxMB: 0, wantClip: false},
+		{name: "zero uses 20 MB default", clipSize: 19 * mb, maxMB: 0, wantClip: true},
+		{name: "over default", clipSize: 21 * mb, maxMB: 0, wantClip: false},
 	}
 
 	for _, tt := range tests {
@@ -124,19 +126,95 @@ func TestCompressClip(t *testing.T) {
 	if len(data) <= limit {
 		t.Fatalf("test clip too small to exercise compression: %d bytes", len(data))
 	}
-	out, err := compressClip(data, limit)
+	out, reencoded, err := prepareClip(data, limit)
 	if err != nil {
-		t.Fatalf("compressClip: %v", err)
+		t.Fatalf("prepareClip: %v", err)
+	}
+	if !reencoded {
+		t.Error("expected clip to be re-encoded")
 	}
 	if len(out) == 0 || len(out) > limit {
 		t.Errorf("compressed size = %d, want 1..%d", len(out), limit)
 	}
 }
 
+func TestPrepareClipUnchangedWhenPlayable(t *testing.T) {
+	data := makeTestClip(t, 2, "500k")
+	out, reencoded, err := prepareClip(data, 10*1024*1024)
+	if err != nil {
+		t.Fatalf("prepareClip: %v", err)
+	}
+	if reencoded || !bytes.Equal(out, data) {
+		t.Error("expected H.264/AAC clip under the limit to be returned unchanged")
+	}
+}
+
+func TestPrepareClipConvertsCodec(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	// MPEG-4 Part 2 video with no audio: small, but not playable inline
+	src := filepath.Join(t.TempDir(), "mpeg4.mp4")
+	if msg, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=15", "-t", "3",
+		"-c:v", "mpeg4", "-b:v", "500k", src).CombinedOutput(); err != nil {
+		t.Fatalf("creating test clip: %v: %s", err, msg)
+	}
+	data, _ := os.ReadFile(src)
+
+	out, reencoded, err := prepareClip(data, 10*1024*1024)
+	if err != nil {
+		t.Fatalf("prepareClip: %v", err)
+	}
+	if !reencoded {
+		t.Fatal("expected MPEG-4 clip to be re-encoded")
+	}
+	dst := filepath.Join(t.TempDir(), "out.mp4")
+	os.WriteFile(dst, out, 0o600)
+	info, err := probeClip(ffmpeg, dst)
+	if err != nil {
+		t.Fatalf("probing output: %v", err)
+	}
+	if !info.playable() {
+		t.Errorf("output codecs video=%q audio=%q, want h264 and aac or none", info.videoCodec, info.audioCodec)
+	}
+}
+
+func TestParseClipInfo(t *testing.T) {
+	out := `Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'in.mp4':
+  Duration: 00:01:02.50, start: 0.000000, bitrate: 2048 kb/s
+  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv), 1920x1080, 1900 kb/s, 15 fps
+  Stream #0:1[0x2](und): Audio: pcm_alaw (alaw / 0x77616C61), 8000 Hz, mono, s16, 64 kb/s
+At least one output file must be specified`
+	info, err := parseClipInfo(out)
+	if err != nil {
+		t.Fatalf("parseClipInfo: %v", err)
+	}
+	if info.duration != 62.5 || info.videoCodec != "hevc" || info.audioCodec != "pcm_alaw" {
+		t.Errorf("got %+v", info)
+	}
+	if info.playable() {
+		t.Error("hevc/pcm_alaw should not be playable")
+	}
+	if _, err := parseClipInfo("garbage"); err == nil {
+		t.Error("expected error for missing duration")
+	}
+}
+
+func TestLastLine(t *testing.T) {
+	if got := lastLine([]byte("first\nsecond\n\n")); got != "second" {
+		t.Errorf("lastLine = %q, want %q", got, "second")
+	}
+	if got := lastLine(nil); got != "" {
+		t.Errorf("lastLine(nil) = %q, want empty", got)
+	}
+}
+
 func TestCompressClipTooLong(t *testing.T) {
 	data := makeTestClip(t, 30, "500k")
 	// 30 s can't fit in 100 KB at a usable bitrate
-	if _, err := compressClip(data, 100*1024); err == nil {
+	if _, _, err := prepareClip(data, 100*1024); err == nil {
 		t.Fatal("expected error for clip too long to fit")
 	}
 }
@@ -168,5 +246,37 @@ func TestGetDiscordClipCompresses(t *testing.T) {
 	serveClipData(t, data)
 	if getDiscordClip(event, 1, false) != nil {
 		t.Error("expected nil clip when over limit and compress is off")
+	}
+}
+
+func TestGetDiscordClipShared(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Write(bytes.Repeat([]byte{0x42}, 1024))
+	}))
+	t.Cleanup(server.Close)
+	resetDiscordClipCache()
+	t.Cleanup(resetDiscordClipCache)
+	previous := config.ConfigData
+	t.Cleanup(func() { config.ConfigData = previous })
+	config.ConfigData = config.Config{
+		Frigate: models.Frigate{Server: server.URL},
+		Alerts:  models.Alerts{General: models.General{MaxSnapRetry: 1}},
+	}
+
+	event := models.Event{ID: "evt-shared", HasClip: true}
+	for i := 0; i < 3; i++ {
+		if getDiscordClip(event, 20, false) == nil {
+			t.Fatalf("call %d: expected clip", i)
+		}
+	}
+	if requests != 1 {
+		t.Errorf("clip downloaded %d times, want 1", requests)
+	}
+	// Different settings are prepared separately
+	getDiscordClip(event, 10, false)
+	if requests != 2 {
+		t.Errorf("clip downloaded %d times after new settings, want 2", requests)
 	}
 }

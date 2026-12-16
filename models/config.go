@@ -147,9 +147,9 @@ type Discord struct {
 	Webhook      string `koanf:"webhook" json:"webhook,omitempty" doc:"Discord webhook URL to send alerts" default:""`
 	DisableEmbed bool   `koanf:"disable_embed" json:"disable_embed,omitempty" doc:"Disable sending notification as Discord embedded message"`
 	Content      string `koanf:"content" json:"content,omitempty" doc:"Optional message content sent alongside the alert, such as user or role mentions. Supports template variables" default:""`
-	SendClip     bool   `koanf:"send_clip" json:"send_clip,omitempty" doc:"Attach the event video clip to the alert, in addition to the snapshot" default:"false"`
-	MaxClipSize  int    `koanf:"max_clip_size" json:"max_clip_size,omitempty" minimum:"0" doc:"Largest clip to upload, in MB. Larger clips are compressed if compress_clip is enabled, otherwise skipped. Discord allows 10 MB on servers without boosts" default:"10"`
-	CompressClip bool   `koanf:"compress_clip" json:"compress_clip,omitempty" doc:"Re-encode clips larger than max_clip_size with ffmpeg so they fit, instead of skipping them" default:"false"`
+	SendClip     bool   `koanf:"send_clip" json:"send_clip,omitempty" doc:"Add the event video clip to the alert, in addition to the snapshot. The alert is sent first and the clip is added once ready" default:"false"`
+	MaxClipSize  int    `koanf:"max_clip_size" json:"max_clip_size,omitempty" minimum:"0" doc:"Largest clip to upload, in MB. Larger clips are compressed if compress_clip is enabled, otherwise skipped. Discord's default upload limit is 20 MB" default:"20"`
+	CompressClip bool   `koanf:"compress_clip" json:"compress_clip,omitempty" doc:"Re-encode clips with ffmpeg when they're larger than max_clip_size or not H.264/AAC, so they fit and play inline in Discord" default:"false"`
 }
 
 type Gotify struct {
