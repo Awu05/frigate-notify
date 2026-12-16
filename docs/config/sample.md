@@ -97,6 +97,7 @@ alerts:
     disable_embed:
     send_clip:
     max_clip_size:
+    compress_clip:
     template:
   
   gotify:

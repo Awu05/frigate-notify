@@ -148,7 +148,8 @@ type Discord struct {
 	DisableEmbed bool   `koanf:"disable_embed" json:"disable_embed,omitempty" doc:"Disable sending notification as Discord embedded message"`
 	Content      string `koanf:"content" json:"content,omitempty" doc:"Optional message content sent alongside the alert, such as user or role mentions. Supports template variables" default:""`
 	SendClip     bool   `koanf:"send_clip" json:"send_clip,omitempty" doc:"Attach the event video clip to the alert, in addition to the snapshot" default:"false"`
-	MaxClipSize  int    `koanf:"max_clip_size" json:"max_clip_size,omitempty" minimum:"0" doc:"Largest clip to upload, in MB. Larger clips are skipped and the alert is sent with the snapshot only. Discord allows 10 MB on servers without boosts" default:"10"`
+	MaxClipSize  int    `koanf:"max_clip_size" json:"max_clip_size,omitempty" minimum:"0" doc:"Largest clip to upload, in MB. Larger clips are compressed if compress_clip is enabled, otherwise skipped. Discord allows 10 MB on servers without boosts" default:"10"`
+	CompressClip bool   `koanf:"compress_clip" json:"compress_clip,omitempty" doc:"Re-encode clips larger than max_clip_size with ffmpeg so they fit, instead of skipping them" default:"false"`
 }
 
 type Gotify struct {

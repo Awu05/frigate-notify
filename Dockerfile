@@ -4,6 +4,9 @@
 # build host instead of compiling the whole app under QEMU emulation
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.6.1 AS xx
 
+# Static ffmpeg build, used to compress Discord clips that are over the upload limit
+FROM mwader/static-ffmpeg:9.1-1 AS ffmpeg
+
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
 COPY --from=xx / /
 
@@ -28,6 +31,9 @@ RUN --mount=type=cache,target=/root/.cache/go-build,id=go-build-$TARGETPLATFORM 
     xx-go build -tags "goolm" -trimpath -ldflags '-s -w -linkmode external -extldflags "-static"' -o /frigate-notify . && \
     xx-verify --static /frigate-notify
 
+# Writable /tmp for the final scratch image (ffmpeg clip compression uses temp files)
+RUN mkdir -p /rootfs/tmp && chmod 1777 /rootfs/tmp
+
 FROM scratch
 
 WORKDIR /app
@@ -36,6 +42,10 @@ COPY --from=build /frigate-notify /app/frigate-notify
 COPY /templates /app/templates
 COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /rootfs/ /
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
+
+ENV PATH=/usr/local/bin
 
 EXPOSE 8000
 

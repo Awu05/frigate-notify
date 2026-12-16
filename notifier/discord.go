@@ -64,7 +64,7 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 		files = append(files, discord.NewFile("snapshot.jpg", "", snapshot))
 	}
 	if profile.SendClip && event.HasClip {
-		if clip := getDiscordClip(event, profile.MaxClipSize); clip != nil {
+		if clip := getDiscordClip(event, profile.MaxClipSize, profile.CompressClip); clip != nil {
 			files = append(files, discord.NewFile("clip.mp4", "", clip))
 		}
 	}
@@ -118,10 +118,12 @@ func joinContent(content string, message string) string {
 // defaultDiscordMaxClipMB is Discord's upload limit for servers without boosts
 const defaultDiscordMaxClipMB = 10
 
-// getDiscordClip downloads the event clip and returns it only if it fits under
-// the configured size limit (in MB). Returns nil if the clip is unavailable or
-// too large, in which case the alert is sent without it.
-func getDiscordClip(event models.Event, maxMB int) io.Reader {
+// getDiscordClip downloads the event clip and returns it if it fits under the
+// configured size limit (in MB). If it's too large and compress is set, the
+// clip is re-encoded with ffmpeg to fit. Returns nil if the clip is
+// unavailable or can't be made small enough, in which case the alert is sent
+// without it.
+func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
 	if maxMB <= 0 {
 		maxMB = defaultDiscordMaxClipMB
 	}
@@ -143,7 +145,10 @@ func getDiscordClip(event models.Event, maxMB int) io.Reader {
 		return nil
 	}
 	limit := maxMB * 1024 * 1024
-	if len(data) > limit {
+	if len(data) <= limit {
+		return bytes.NewReader(data)
+	}
+	if !compress {
 		log.Warn().
 			Str("event_id", event.ID).
 			Str("provider", "Discord").
@@ -152,5 +157,23 @@ func getDiscordClip(event models.Event, maxMB int) io.Reader {
 			Msg("Clip larger than max_clip_size, sending alert without it")
 		return nil
 	}
-	return bytes.NewReader(data)
+
+	compressed, err := compressClip(data, limit)
+	if err != nil {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Int("clip_bytes", len(data)).
+			Int("max_bytes", limit).
+			Err(err).
+			Msg("Unable to compress clip, sending alert without it")
+		return nil
+	}
+	log.Info().
+		Str("event_id", event.ID).
+		Str("provider", "Discord").
+		Int("original_bytes", len(data)).
+		Int("compressed_bytes", len(compressed)).
+		Msg("Clip compressed to fit max_clip_size")
+	return bytes.NewReader(compressed)
 }

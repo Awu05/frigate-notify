@@ -29,5 +29,9 @@ jobs:
       - name: Vet
         run: go vet -tags goolm -structtag=false ./...
 
+      # ffmpeg is used by the Discord clip compression tests
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
       - name: Test
         run: go test -tags goolm ./...

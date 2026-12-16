@@ -495,11 +495,16 @@ alerts:
 - **send_clip** (Optional - Default: `false`)
     - Env: `FN_ALERTS__DISCORD__SEND_CLIP`
     - Set to `true` to attach the event video clip to the alert, so it can be played directly in Discord. The snapshot is still sent as well
-    - If the clip is unavailable or larger than `max_clip_size`, the alert is sent without it
+    - If the clip is unavailable, or larger than `max_clip_size` and can't be compressed, the alert is sent without it
     - **Note**: Clips may take a short while to become available. Use [`max_snap_retry`](#general) to control how long frigate-notify will wait for the clip, and [`recheck_delay`](#general) to send the alert later in the event so the clip is longer
 - **max_clip_size** (Optional - Default: `10`)
     - Env: `FN_ALERTS__DISCORD__MAX_CLIP_SIZE`
     - Largest clip to upload, in MB. Discord allows 10 MB per upload on servers without boosts, and more on boosted servers
+- **compress_clip** (Optional - Default: `false`)
+    - Env: `FN_ALERTS__DISCORD__COMPRESS_CLIP`
+    - Set to `true` to re-encode clips larger than `max_clip_size` with ffmpeg so they fit, instead of skipping them
+    - The bitrate is set from the clip length, and resolution is lowered (down to 360p) for long clips. Clips too long to fit at a watchable quality are still skipped
+    - Requires `ffmpeg` in `PATH`. It is included in the Docker image
 - **title** (Optional)
     - Env: `FN_ALERTS__DISCORD__TITLE`
     - Optionally overrride global message title for this notification provider
@@ -517,6 +522,7 @@ alerts:
     content:
     send_clip:
     max_clip_size:
+    compress_clip:
     title:
     template:
 ```
