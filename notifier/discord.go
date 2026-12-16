@@ -50,15 +50,22 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 	title = fmt.Sprintf("**%v**\n\n", title)
 	message = title + message
 
+	// Optional message content (ex. user / role mentions). Discord only
+	// triggers mention notifications from message content, not from embeds
+	var content string
+	if profile.Content != "" {
+		content = renderMessage(profile.Content, event, "content", "Discord")
+	}
+
 	// Send alert & attach snapshot if one was saved
 	var msg *discord.Message
 	if event.HasSnapshot {
 		image := discord.NewFile("snapshot.jpg", "", snapshot)
 		if profile.DisableEmbed {
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(message).SetFiles(image).Build())
+			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(joinContent(content, message)).SetFiles(image).Build())
 		} else {
 			embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetImage("attachment://snapshot.jpg").SetColor(5793266).Build()
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetEmbeds(embed).SetFiles(image).Build())
+			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(content).SetEmbeds(embed).SetFiles(image).Build())
 		}
 		log.Trace().
 			Str("event_id", event.ID).
@@ -67,10 +74,10 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 			Msg("Send Discord Alert")
 	} else {
 		if profile.DisableEmbed {
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(message).Build())
+			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(joinContent(content, message)).Build())
 		} else {
 			embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetColor(5793266).Build()
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetEmbeds(embed).Build())
+			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(content).SetEmbeds(embed).Build())
 		}
 		log.Trace().
 			Str("event_id", event.ID).
@@ -93,4 +100,12 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 		Int("provider_id", provider.index).
 		Msg("Alert sent")
 	status.NotifSuccess()
+}
+
+// joinContent prepends optional message content to a plain-text Discord message
+func joinContent(content string, message string) string {
+	if content == "" {
+		return message
+	}
+	return content + "\n" + message
 }

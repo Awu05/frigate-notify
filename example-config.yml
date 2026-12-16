@@ -177,6 +177,8 @@ alerts:
     webhook:
     # Set to true to disable notifications being sent as Discord embedded message
     disable_embed:
+    # Optional message content sent with the alert, ex. user/role mentions: <@USER_ID> or <@&ROLE_ID>
+    content:
     # Custom notification template, if desired
     template:
   

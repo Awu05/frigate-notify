@@ -475,6 +475,12 @@ alerts:
     - Env: `FN_ALERTS__DISCORD__DISABLE_EMBED`
     - By default, notifications are sent as Discord embedded message
     - Set to `true` to disable this
+- **content** (Optional)
+    - Env: `FN_ALERTS__DISCORD__CONTENT`
+    - Optional text sent as regular message content alongside the alert, such as user or role mentions (ex. `<@123456789012345678>` or `<@&123456789012345678>`)
+    - Discord only sends mention notifications for message content, not for text inside an embed
+    - When embeds are enabled, this is shown above the embed. When embeds are disabled, it is prepended to the message
+    - Value can utilize [template variables](./templates.md#available-variables)
 - **title** (Optional)
     - Env: `FN_ALERTS__DISCORD__TITLE`
     - Optionally overrride global message title for this notification provider
@@ -489,6 +495,7 @@ alerts:
   discord:
     enabled: false
     webhook: https://<your-discord-webhook-here>
+    content:
     title:
     template:
 ```
