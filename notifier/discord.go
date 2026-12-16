@@ -1,9 +1,12 @@
 package notifier
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"sync"
+	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -18,7 +21,6 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 	profile := config.ConfigData.Alerts.Discord[provider.index]
 	status := &config.Internal.Status.Notifications.Discord[provider.index]
 
-	var err error
 	var message string
 	// Build notification
 	if profile.Template != "" {
@@ -58,34 +60,27 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 		content = renderMessage(profile.Content, event, "content", "Discord")
 	}
 
-	// Send alert & attach snapshot if one was saved
-	var msg *discord.Message
-	if event.HasSnapshot {
-		image := discord.NewFile("snapshot.jpg", "", snapshot)
-		if profile.DisableEmbed {
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(joinContent(content, message)).SetFiles(image).Build())
-		} else {
-			embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetImage("attachment://snapshot.jpg").SetColor(5793266).Build()
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(content).SetEmbeds(embed).SetFiles(image).Build())
-		}
-		log.Trace().
-			Str("event_id", event.ID).
-			Int("provider_id", provider.index).
-			Interface("payload", msg).
-			Msg("Send Discord Alert")
+	// Send alert & attach snapshot if one was saved. The clip, if enabled, is
+	// added afterwards by editing this message, so it never delays the alert
+	builder := discord.NewWebhookMessageCreateBuilder()
+	if profile.DisableEmbed {
+		builder.SetContent(joinContent(content, message))
 	} else {
-		if profile.DisableEmbed {
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(joinContent(content, message)).Build())
-		} else {
-			embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetColor(5793266).Build()
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(content).SetEmbeds(embed).Build())
+		embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetColor(5793266)
+		if event.HasSnapshot {
+			embed.SetImage("attachment://snapshot.jpg")
 		}
-		log.Trace().
-			Str("event_id", event.ID).
-			Int("provider_id", provider.index).
-			Interface("payload", msg).
-			Msg("Send Discord Alert")
+		builder.SetContent(content).SetEmbeds(embed.Build())
 	}
+	if event.HasSnapshot {
+		builder.SetFiles(discord.NewFile("snapshot.jpg", "", snapshot))
+	}
+	msg, err := client.CreateMessage(builder.Build())
+	log.Trace().
+		Str("event_id", event.ID).
+		Int("provider_id", provider.index).
+		Interface("payload", msg).
+		Msg("Send Discord Alert")
 	if err != nil {
 		log.Warn().
 			Str("event_id", event.ID).
@@ -102,6 +97,37 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 		Int("provider_id", provider.index).
 		Msg("Alert sent")
 	status.NotifSuccess()
+
+	if profile.SendClip && event.HasClip {
+		attachDiscordClip(client, msg, event, profile, provider)
+	}
+}
+
+// attachDiscordClip edits a sent alert to add the event clip, keeping the
+// existing attachments (snapshot). Failures are logged only, since the alert
+// itself has already been delivered.
+func attachDiscordClip(client webhook.Client, msg *discord.Message, event models.Event, profile models.Discord, provider notifMeta) {
+	clip := getDiscordClip(event, profile.MaxClipSize, profile.CompressClip)
+	if clip == nil {
+		return
+	}
+	update := discord.NewWebhookMessageUpdateBuilder().
+		RetainAttachments(msg.Attachments...).
+		AddFiles(discord.NewFile("clip.mp4", "Event clip", clip))
+	if _, err := client.UpdateMessage(msg.ID, update.Build()); err != nil {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Int("provider_id", provider.index).
+			Err(err).
+			Msg("Unable to attach clip to alert")
+		return
+	}
+	log.Info().
+		Str("event_id", event.ID).
+		Str("provider", "Discord").
+		Int("provider_id", provider.index).
+		Msg("Clip attached to alert")
 }
 
 // joinContent prepends optional message content to a plain-text Discord message
@@ -110,4 +136,129 @@ func joinContent(content string, message string) string {
 		return message
 	}
 	return content + "\n" + message
+}
+
+// defaultDiscordMaxClipMB is Discord's default per-file upload limit (20 MiB)
+// for users, bots and webhooks
+const defaultDiscordMaxClipMB = 20
+
+// discordClipCacheTTL is how long a prepared clip is kept so that other
+// Discord profiles alerting on the same event can reuse it
+const discordClipCacheTTL = 2 * time.Minute
+
+// discordClipEntry holds a clip being prepared or ready to send. done is
+// closed once data is set (nil if the clip couldn't be used)
+type discordClipEntry struct {
+	done chan struct{}
+	data []byte
+}
+
+var discordClips = struct {
+	sync.Mutex
+	m map[string]*discordClipEntry
+}{m: make(map[string]*discordClipEntry)}
+
+// getDiscordClip returns the event clip, prepared to fit under the configured
+// size limit (in MB). If compress is set, oversized clips and clips Discord
+// can't play inline are re-encoded with ffmpeg. Returns nil if the clip is
+// unavailable or can't be used, in which case the alert is left without it.
+//
+// The result is shared between Discord profiles with the same settings, so
+// the clip is only downloaded and re-encoded once per event.
+func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
+	if maxMB <= 0 {
+		maxMB = defaultDiscordMaxClipMB
+	}
+	key := fmt.Sprintf("%s|%d|%t", event.ID, maxMB, compress)
+
+	discordClips.Lock()
+	entry, found := discordClips.m[key]
+	if !found {
+		entry = &discordClipEntry{done: make(chan struct{})}
+		discordClips.m[key] = entry
+	}
+	discordClips.Unlock()
+
+	if found {
+		<-entry.done
+	} else {
+		entry.data = loadDiscordClip(event, maxMB, compress)
+		close(entry.done)
+		time.AfterFunc(discordClipCacheTTL, func() {
+			discordClips.Lock()
+			if discordClips.m[key] == entry {
+				delete(discordClips.m, key)
+			}
+			discordClips.Unlock()
+		})
+	}
+
+	if entry.data == nil {
+		return nil
+	}
+	return bytes.NewReader(entry.data)
+}
+
+// loadDiscordClip downloads the event clip from Frigate and prepares it for
+// upload. Returns nil if the clip can't be used.
+func loadDiscordClip(event models.Event, maxMB int, compress bool) []byte {
+	clip := GetClip(event)
+	if clip == nil {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Msg("Clip unavailable, alert sent without it")
+		return nil
+	}
+	data, err := io.ReadAll(clip)
+	if err != nil || len(data) == 0 {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Err(err).
+			Msg("Unable to read clip, alert sent without it")
+		return nil
+	}
+	limit := maxMB * 1024 * 1024
+
+	if !compress {
+		if len(data) > limit {
+			log.Warn().
+				Str("event_id", event.ID).
+				Str("provider", "Discord").
+				Int("clip_bytes", len(data)).
+				Int("max_bytes", limit).
+				Msg("Clip larger than max_clip_size, alert sent without it")
+			return nil
+		}
+		return data
+	}
+
+	prepared, reencoded, err := prepareClip(data, limit)
+	if err != nil {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Int("clip_bytes", len(data)).
+			Int("max_bytes", limit).
+			Err(err).
+			Msg("Unable to compress clip, alert sent without it")
+		return nil
+	}
+	if reencoded {
+		log.Info().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Int("original_bytes", len(data)).
+			Int("compressed_bytes", len(prepared)).
+			Msg("Clip re-encoded for Discord")
+	}
+	return prepared
+}
+
+// resetDiscordClipCache clears cached clips (used by tests)
+func resetDiscordClipCache() {
+	discordClips.Lock()
+	discordClips.m = make(map[string]*discordClipEntry)
+	discordClips.Unlock()
 }

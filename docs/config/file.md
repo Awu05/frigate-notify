@@ -492,6 +492,20 @@ alerts:
     - Discord only sends mention notifications for message content, not for text inside an embed
     - When embeds are enabled, this is shown above the embed. When embeds are disabled, it is prepended to the message
     - Value can utilize [template variables](./templates.md#available-variables)
+- **send_clip** (Optional - Default: `false`)
+    - Env: `FN_ALERTS__DISCORD__SEND_CLIP`
+    - Set to `true` to add the event video clip to the alert, so it can be played directly in Discord. The snapshot is still sent as well
+    - The alert is sent right away with the snapshot. Once the clip is ready, the same message is edited to add it, so the clip never delays the alert
+    - If the clip is unavailable, or larger than `max_clip_size` and can't be compressed, the alert is left without it
+    - **Note**: Clips may take a short while to become available. Use [`max_snap_retry`](#general) to control how long frigate-notify will wait for the clip, and [`recheck_delay`](#general) to send the alert later in the event so the clip is longer
+- **max_clip_size** (Optional - Default: `20`)
+    - Env: `FN_ALERTS__DISCORD__MAX_CLIP_SIZE`
+    - Largest clip to upload, in MB (MiB). Discord's default upload limit is 20 MB per file for webhooks, and higher on boosted servers
+- **compress_clip** (Optional - Default: `false`)
+    - Env: `FN_ALERTS__DISCORD__COMPRESS_CLIP`
+    - Set to `true` to re-encode clips with ffmpeg when they're larger than `max_clip_size`, or use a codec Discord can't play inline (anything other than H.264 video with AAC or no audio)
+    - The bitrate is set from the clip length, and resolution is lowered (down to 360p) for long clips. Clips too long to fit at a watchable quality are still skipped
+    - Requires `ffmpeg` in `PATH`. It is included in the Docker image
 - **title** (Optional)
     - Env: `FN_ALERTS__DISCORD__TITLE`
     - Optionally overrride global message title for this notification provider
@@ -507,6 +521,9 @@ alerts:
     enabled: false
     webhook: https://<your-discord-webhook-here>
     content:
+    send_clip:
+    max_clip_size:
+    compress_clip:
     title:
     template:
 ```
