@@ -54,6 +54,10 @@ func sendAlert(events []models.Event, bypassCooldown bool) {
 	// Only alerts with at least one eligible destination can consume a cooldown.
 	senders := eligibleAlertSenders(events)
 	if len(senders) == 0 {
+		log.Info().
+			Str("event_id", events[0].ID).
+			Str("camera", events[0].Camera).
+			Msg("Notification dropped - No notification providers eligible (check provider filters / quiet hours)")
 		return
 	}
 
@@ -364,12 +368,14 @@ func setExtras(events []models.Event) models.Event {
 
 	// MQTT uses CurrentZones, Web API uses Zones
 	// Combine into one object to use regardless of connection method
+	// Clone first so appending/sorting can't modify the caller's events[0].Zones backing array
+	zones := slices.Clone(key.Zones)
 	for _, event := range events {
-		key.Zones = append(key.Zones, event.CurrentZones...)
+		zones = append(zones, event.CurrentZones...)
 	}
 	// Remove duplicates
-	slices.Sort(key.Zones)
-	key.Zones = slices.Compact(key.Zones)
+	slices.Sort(zones)
+	key.Zones = slices.Compact(zones)
 	// Join zones into plain comma-separated string
 	key.Extra.ZoneList = strings.Join(key.Zones, ", ")
 
@@ -400,16 +406,26 @@ func renderMessage(sourceTemplate string, event models.Event, mtype string, prov
 	} else {
 		tmpl, err = template.New("custom").Funcs(template.FuncMap{"env": includeenv}).Parse(sourceTemplate)
 		if err != nil {
-			log.Warn().Err(err).Msg("Failed to render event message")
+			// Invalid user template - fall back to raw text instead of crashing
+			log.Warn().
+				Err(err).
+				Str("event_id", event.ID).
+				Str("provider", provider).
+				Msgf("Failed to parse %s template, using raw text", mtype)
+			return sourceTemplate
 		}
 	}
 
 	var renderedTemplate bytes.Buffer
 	err = tmpl.Execute(&renderedTemplate, event)
 	if err != nil {
-		log.Fatal().
+		// Don't exit the application on a template error - fall back to raw text
+		log.Warn().
 			Err(err).
-			Msgf("Failed to render event message")
+			Str("event_id", event.ID).
+			Str("provider", provider).
+			Msgf("Failed to render %s template, using raw text", mtype)
+		return sourceTemplate
 	}
 
 	log.Debug().
@@ -431,15 +447,17 @@ func renderHTTPKV(list []map[string]string, event models.Event, kvtype string, p
 			// Render
 			tmpl, err := template.New("custom").Funcs(template.FuncMap{"env": includeenv}).Parse(v)
 			if err != nil {
-				log.Warn().Err(err).Msgf("Failed to render HTTP %s", kvtype)
+				log.Warn().Err(err).Msgf("Failed to parse HTTP %s template, using raw value", kvtype)
+				renderedList = append(renderedList, map[string]string{k: v})
+				continue
 			}
 
 			var renderedTemplate bytes.Buffer
 			err = tmpl.Execute(&renderedTemplate, event)
 			if err != nil {
-				log.Fatal().
-					Err(err).
-					Msgf("Failed to render HTTP %s", kvtype)
+				log.Warn().Err(err).Msgf("Failed to render HTTP %s template, using raw value", kvtype)
+				renderedList = append(renderedList, map[string]string{k: v})
+				continue
 			}
 
 			v = renderedTemplate.String()
