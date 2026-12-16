@@ -1,6 +1,7 @@
 package notifier
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -18,7 +19,6 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 	profile := config.ConfigData.Alerts.Discord[provider.index]
 	status := &config.Internal.Status.Notifications.Discord[provider.index]
 
-	var err error
 	var message string
 	// Build notification
 	if profile.Template != "" {
@@ -58,34 +58,37 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 		content = renderMessage(profile.Content, event, "content", "Discord")
 	}
 
-	// Send alert & attach snapshot if one was saved
-	var msg *discord.Message
-	if event.HasSnapshot {
-		image := discord.NewFile("snapshot.jpg", "", snapshot)
-		if profile.DisableEmbed {
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(joinContent(content, message)).SetFiles(image).Build())
-		} else {
-			embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetImage("attachment://snapshot.jpg").SetColor(5793266).Build()
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(content).SetEmbeds(embed).SetFiles(image).Build())
-		}
-		log.Trace().
-			Str("event_id", event.ID).
-			Int("provider_id", provider.index).
-			Interface("payload", msg).
-			Msg("Send Discord Alert")
-	} else {
-		if profile.DisableEmbed {
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(joinContent(content, message)).Build())
-		} else {
-			embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetColor(5793266).Build()
-			msg, err = client.CreateMessage(discord.NewWebhookMessageCreateBuilder().SetContent(content).SetEmbeds(embed).Build())
-		}
-		log.Trace().
-			Str("event_id", event.ID).
-			Int("provider_id", provider.index).
-			Interface("payload", msg).
-			Msg("Send Discord Alert")
+	// Collect attachments: snapshot if one was saved, plus the event clip if configured
+	var files []*discord.File
+	if event.HasSnapshot && snapshot != nil {
+		files = append(files, discord.NewFile("snapshot.jpg", "", snapshot))
 	}
+	if profile.SendClip && event.HasClip {
+		if clip := getDiscordClip(event, profile.MaxClipSize); clip != nil {
+			files = append(files, discord.NewFile("clip.mp4", "", clip))
+		}
+	}
+
+	// Send alert
+	builder := discord.NewWebhookMessageCreateBuilder()
+	if profile.DisableEmbed {
+		builder.SetContent(joinContent(content, message))
+	} else {
+		embed := discord.NewEmbedBuilder().SetDescription(message).SetTitle(title).SetColor(5793266)
+		if event.HasSnapshot && snapshot != nil {
+			embed.SetImage("attachment://snapshot.jpg")
+		}
+		builder.SetContent(content).SetEmbeds(embed.Build())
+	}
+	if len(files) > 0 {
+		builder.SetFiles(files...)
+	}
+	msg, err := client.CreateMessage(builder.Build())
+	log.Trace().
+		Str("event_id", event.ID).
+		Int("provider_id", provider.index).
+		Interface("payload", msg).
+		Msg("Send Discord Alert")
 	if err != nil {
 		log.Warn().
 			Str("event_id", event.ID).
@@ -110,4 +113,44 @@ func joinContent(content string, message string) string {
 		return message
 	}
 	return content + "\n" + message
+}
+
+// defaultDiscordMaxClipMB is Discord's upload limit for servers without boosts
+const defaultDiscordMaxClipMB = 10
+
+// getDiscordClip downloads the event clip and returns it only if it fits under
+// the configured size limit (in MB). Returns nil if the clip is unavailable or
+// too large, in which case the alert is sent without it.
+func getDiscordClip(event models.Event, maxMB int) io.Reader {
+	if maxMB <= 0 {
+		maxMB = defaultDiscordMaxClipMB
+	}
+	clip := GetClip(event)
+	if clip == nil {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Msg("Clip unavailable, sending alert without it")
+		return nil
+	}
+	data, err := io.ReadAll(clip)
+	if err != nil || len(data) == 0 {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Err(err).
+			Msg("Unable to read clip, sending alert without it")
+		return nil
+	}
+	limit := maxMB * 1024 * 1024
+	if len(data) > limit {
+		log.Warn().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Int("clip_bytes", len(data)).
+			Int("max_bytes", limit).
+			Msg("Clip larger than max_clip_size, sending alert without it")
+		return nil
+	}
+	return bytes.NewReader(data)
 }

@@ -492,6 +492,14 @@ alerts:
     - Discord only sends mention notifications for message content, not for text inside an embed
     - When embeds are enabled, this is shown above the embed. When embeds are disabled, it is prepended to the message
     - Value can utilize [template variables](./templates.md#available-variables)
+- **send_clip** (Optional - Default: `false`)
+    - Env: `FN_ALERTS__DISCORD__SEND_CLIP`
+    - Set to `true` to attach the event video clip to the alert, so it can be played directly in Discord. The snapshot is still sent as well
+    - If the clip is unavailable or larger than `max_clip_size`, the alert is sent without it
+    - **Note**: Clips may take a short while to become available. Use [`max_snap_retry`](#general) to control how long frigate-notify will wait for the clip, and [`recheck_delay`](#general) to send the alert later in the event so the clip is longer
+- **max_clip_size** (Optional - Default: `10`)
+    - Env: `FN_ALERTS__DISCORD__MAX_CLIP_SIZE`
+    - Largest clip to upload, in MB. Discord allows 10 MB per upload on servers without boosts, and more on boosted servers
 - **title** (Optional)
     - Env: `FN_ALERTS__DISCORD__TITLE`
     - Optionally overrride global message title for this notification provider
@@ -507,6 +515,8 @@ alerts:
     enabled: false
     webhook: https://<your-discord-webhook-here>
     content:
+    send_clip:
+    max_clip_size:
     title:
     template:
 ```

@@ -95,6 +95,8 @@ alerts:
     enabled: false
     webhook:
     disable_embed:
+    send_clip:
+    max_clip_size:
     template:
   
   gotify:
