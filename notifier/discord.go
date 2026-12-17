@@ -138,7 +138,7 @@ func joinContent(content string, message string) string {
 	return content + "\n" + message
 }
 
-// defaultDiscordMaxClipMB is Discord's default per-file upload limit (20 MiB)
+// defaultDiscordMaxClipMB is Discord's default per-file upload limit (20 MB)
 // for users, bots and webhooks
 const defaultDiscordMaxClipMB = 20
 
@@ -158,18 +158,23 @@ var discordClips = struct {
 	m map[string]*discordClipEntry
 }{m: make(map[string]*discordClipEntry)}
 
-// getDiscordClip returns the event clip, prepared to fit under the configured
-// size limit (in MB). If compress is set, oversized clips and clips Discord
+// loadDiscordClipFn prepares a clip. A variable so tests can replace it
+var loadDiscordClipFn = loadDiscordClip
+
+// getDiscordClip returns the clip for an alert, prepared to fit under the
+// configured size limit (in MB). It waits for the event / review to end so the
+// clip is complete. If compress is set, oversized clips and clips Discord
 // can't play inline are re-encoded with ffmpeg. Returns nil if the clip is
 // unavailable or can't be used, in which case the alert is left without it.
 //
 // The result is shared between Discord profiles with the same settings, so
-// the clip is only downloaded and re-encoded once per event.
+// the clip is only downloaded and re-encoded once per alert.
 func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
 	if maxMB <= 0 {
 		maxMB = defaultDiscordMaxClipMB
 	}
-	key := fmt.Sprintf("%s|%d|%t", event.ID, maxMB, compress)
+	src := clipSourceFor(event)
+	key := fmt.Sprintf("%s|%d|%t", src.key, maxMB, compress)
 
 	discordClips.Lock()
 	entry, found := discordClips.m[key]
@@ -182,8 +187,7 @@ func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
 	if found {
 		<-entry.done
 	} else {
-		entry.data = loadDiscordClip(event, maxMB, compress)
-		close(entry.done)
+		prepareDiscordClipEntry(entry, event, src, maxMB, compress)
 		time.AfterFunc(discordClipCacheTTL, func() {
 			discordClips.Lock()
 			if discordClips.m[key] == entry {
@@ -199,27 +203,37 @@ func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
 	return bytes.NewReader(entry.data)
 }
 
-// loadDiscordClip downloads the event clip from Frigate and prepares it for
+// prepareDiscordClipEntry loads the clip into entry. done is always closed,
+// even if preparing the clip panics, so other profiles waiting on the same
+// clip are never left blocked
+func prepareDiscordClipEntry(entry *discordClipEntry, event models.Event, src clipSource, maxMB int, compress bool) {
+	defer close(entry.done)
+	defer func() {
+		if r := recover(); r != nil {
+			entry.data = nil
+			log.Error().
+				Str("event_id", event.ID).
+				Str("provider", "Discord").
+				Interface("panic", r).
+				Msg("Unable to prepare clip, alert sent without it")
+		}
+	}()
+	entry.data = loadDiscordClipFn(event, src, maxMB, compress)
+}
+
+// loadDiscordClip downloads the alert clip from Frigate and prepares it for
 // upload. Returns nil if the clip can't be used.
-func loadDiscordClip(event models.Event, maxMB int, compress bool) []byte {
-	clip := GetClip(event)
-	if clip == nil {
+func loadDiscordClip(event models.Event, src clipSource, maxMB int, compress bool) []byte {
+	data := fetchClip(src)
+	if len(data) == 0 {
 		log.Warn().
 			Str("event_id", event.ID).
 			Str("provider", "Discord").
 			Msg("Clip unavailable, alert sent without it")
 		return nil
 	}
-	data, err := io.ReadAll(clip)
-	if err != nil || len(data) == 0 {
-		log.Warn().
-			Str("event_id", event.ID).
-			Str("provider", "Discord").
-			Err(err).
-			Msg("Unable to read clip, alert sent without it")
-		return nil
-	}
-	limit := maxMB * 1024 * 1024
+	// Discord's limits are in decimal megabytes
+	limit := maxMB * 1000 * 1000
 
 	if !compress {
 		if len(data) > limit {
@@ -234,7 +248,7 @@ func loadDiscordClip(event models.Event, maxMB int, compress bool) []byte {
 		return data
 	}
 
-	prepared, reencoded, err := prepareClip(data, limit)
+	prepared, action, err := prepareClip(data, limit)
 	if err != nil {
 		log.Warn().
 			Str("event_id", event.ID).
@@ -245,7 +259,15 @@ func loadDiscordClip(event models.Event, maxMB int, compress bool) []byte {
 			Msg("Unable to compress clip, alert sent without it")
 		return nil
 	}
-	if reencoded {
+	switch action {
+	case clipAudioConverted:
+		log.Info().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Int("original_bytes", len(data)).
+			Int("converted_bytes", len(prepared)).
+			Msg("Clip audio converted to AAC for Discord")
+	case clipReencoded:
 		log.Info().
 			Str("event_id", event.ID).
 			Str("provider", "Discord").

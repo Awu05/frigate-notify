@@ -23,8 +23,21 @@ const clipAudioKbps = 48
 // clip is too long to fit the size limit at a watchable quality
 const clipMinVideoKbps = 100
 
+// clipAudioSampleRate is the audio sample rate used when converting to AAC.
+// Camera audio is often 8 kHz G.711, which some players won't play as AAC
+const clipAudioSampleRate = 44100
+
 // clipCompressTimeout bounds how long a single ffmpeg run may take
 const clipCompressTimeout = 90 * time.Second
+
+// clipAction describes what prepareClip did to a clip
+type clipAction int
+
+const (
+	clipUnchanged      clipAction = iota // sent as-is
+	clipAudioConverted                   // video copied, audio converted to AAC
+	clipReencoded                        // video & audio re-encoded
+)
 
 var (
 	ffmpegDurationRe   = regexp.MustCompile(`Duration: (\d+):(\d+):(\d+(?:\.\d+)?)`)
@@ -42,42 +55,62 @@ type clipInfo struct {
 // playable reports whether the clip plays inline in Discord / browsers
 // (H.264 video with AAC or no audio)
 func (c clipInfo) playable() bool {
-	return c.videoCodec == "h264" && (c.audioCodec == "" || c.audioCodec == "aac")
+	return c.videoCodec == "h264" && c.audioPlayable()
+}
+
+// audioPlayable reports whether the clip's audio plays inline (AAC or no audio)
+func (c clipInfo) audioPlayable() bool {
+	return c.audioCodec == "" || c.audioCodec == "aac"
 }
 
 // prepareClip returns a version of an MP4 clip that fits under limit bytes and
-// plays inline in Discord. Clips that already fit and use H.264/AAC are
-// returned unchanged. Otherwise the clip is re-encoded with ffmpeg: the bitrate
-// is calculated from the clip duration, and resolution is lowered as the
-// bitrate drops. reencoded reports whether ffmpeg produced the result.
-func prepareClip(data []byte, limit int) (out []byte, reencoded bool, err error) {
+// plays inline in Discord:
+//   - Clips that already fit and use H.264/AAC are returned unchanged.
+//   - Clips that fit with H.264 video but other audio (ex. G.711 A-law from
+//     cameras) keep their video as-is and only have the audio converted to AAC.
+//   - Anything else is fully re-encoded: the bitrate is calculated from the
+//     clip duration, and resolution is lowered as the bitrate drops.
+//
+// action reports which of these happened.
+func prepareClip(data []byte, limit int) (out []byte, action clipAction, err error) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		if len(data) <= limit {
 			// Can't check the codec, but the clip fits, so send it as-is
-			return data, false, nil
+			return data, clipUnchanged, nil
 		}
-		return nil, false, errFFmpegMissing
+		return nil, clipUnchanged, errFFmpegMissing
 	}
 
 	dir, err := os.MkdirTemp("", "frigate-notify-clip-")
 	if err != nil {
-		return nil, false, fmt.Errorf("creating temp dir: %w", err)
+		return nil, clipUnchanged, fmt.Errorf("creating temp dir: %w", err)
 	}
 	defer os.RemoveAll(dir)
 
 	input := filepath.Join(dir, "in.mp4")
 	output := filepath.Join(dir, "out.mp4")
 	if err := os.WriteFile(input, data, 0o600); err != nil {
-		return nil, false, fmt.Errorf("writing clip: %w", err)
+		return nil, clipUnchanged, fmt.Errorf("writing clip: %w", err)
 	}
 
 	info, err := probeClip(ffmpeg, input)
 	if err != nil {
-		return nil, false, err
+		return nil, clipUnchanged, err
 	}
 	if len(data) <= limit && info.playable() {
-		return data, false, nil
+		return data, clipUnchanged, nil
+	}
+
+	// H.264 video that already fits: keep the video untouched and only
+	// convert the audio. Much faster than a full re-encode, with no quality
+	// loss. Fall back to a full re-encode if this fails or ends up too big
+	if len(data) <= limit && info.videoCodec == "h264" && !info.audioPlayable() {
+		if err := convertClipAudio(ffmpeg, input, output); err == nil {
+			if converted, err := os.ReadFile(output); err == nil && len(converted) <= limit {
+				return converted, clipAudioConverted, nil
+			}
+		}
 	}
 
 	// Don't raise the bitrate far above the source's when only converting the
@@ -92,22 +125,22 @@ func prepareClip(data []byte, limit int) (out []byte, reencoded bool, err error)
 		totalKbps := float64(limit) * 8 / 1000 * headroom / info.duration
 		budgetKbps := int(totalKbps) - clipAudioKbps
 		if budgetKbps < clipMinVideoKbps {
-			return nil, false, fmt.Errorf("clip is too long (%.0fs) to fit in %d bytes", info.duration, limit)
+			return nil, clipUnchanged, fmt.Errorf("clip is too long (%.0fs) to fit in %d bytes", info.duration, limit)
 		}
 		videoKbps := min(budgetKbps, maxVideoKbps)
 
 		if err := encodeClip(ffmpeg, input, output, videoKbps); err != nil {
-			return nil, false, err
+			return nil, clipUnchanged, err
 		}
 		encoded, err := os.ReadFile(output)
 		if err != nil {
-			return nil, false, fmt.Errorf("reading re-encoded clip: %w", err)
+			return nil, clipUnchanged, fmt.Errorf("reading re-encoded clip: %w", err)
 		}
 		if len(encoded) <= limit {
-			return encoded, true, nil
+			return encoded, clipReencoded, nil
 		}
 	}
-	return nil, false, fmt.Errorf("re-encoded clip is still larger than %d bytes", limit)
+	return nil, clipUnchanged, fmt.Errorf("re-encoded clip is still larger than %d bytes", limit)
 }
 
 // probeClip reads the clip duration and codecs from ffmpeg's input info
@@ -176,6 +209,32 @@ func encodeClip(ffmpeg string, input string, output string, videoKbps int) error
 		"-vf", fmt.Sprintf("scale=-2:'trunc(min(%d,ih)/2)*2'", height),
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac", "-b:a", fmt.Sprintf("%dk", clipAudioKbps), "-ac", "1",
+		"-ar", strconv.Itoa(clipAudioSampleRate),
+		"-movflags", "+faststart",
+		output,
+	}
+	out, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput()
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("ffmpeg timed out after %s", clipCompressTimeout)
+		}
+		return fmt.Errorf("ffmpeg failed: %v: %s", err, lastLine(out))
+	}
+	return nil
+}
+
+// convertClipAudio copies the video stream as-is and converts the audio to AAC
+func convertClipAudio(ffmpeg string, input string, output string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), clipCompressTimeout)
+	defer cancel()
+
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-i", input,
+		"-map", "0:v:0", "-map", "0:a:0?",
+		"-c:v", "copy",
+		"-c:a", "aac", "-b:a", fmt.Sprintf("%dk", clipAudioKbps), "-ac", "1",
+		"-ar", strconv.Itoa(clipAudioSampleRate),
 		"-movflags", "+faststart",
 		output,
 	}
