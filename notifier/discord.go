@@ -113,7 +113,9 @@ func attachDiscordClip(client webhook.Client, msg *discord.Message, event models
 	}
 	update := discord.NewWebhookMessageUpdateBuilder().
 		RetainAttachments(msg.Attachments...).
-		AddFiles(discord.NewFile("clip.mp4", "Event clip", clip))
+		// No description: Discord shows any attachment description as alt text,
+		// which mobile apps display as an "ALT" badge over the video
+		AddFiles(discord.NewFile("clip.mp4", "", clip))
 	if _, err := client.UpdateMessage(msg.ID, update.Build()); err != nil {
 		log.Warn().
 			Str("event_id", event.ID).
