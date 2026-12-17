@@ -191,6 +191,8 @@ alerts:
     max_clip_size:
     # Set to true to re-encode clips with ffmpeg if they're over max_clip_size or not H.264/AAC
     compress_clip:
+    # Set to true to always re-encode clips to phone-friendly H.264 (fixes clips freezing on iPhone)
+    reencode_clip:
     # Custom notification template, if desired
     template:
   

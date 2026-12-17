@@ -107,7 +107,11 @@ func SendDiscordMessage(event models.Event, snapshot io.Reader, provider notifMe
 // existing attachments (snapshot). Failures are logged only, since the alert
 // itself has already been delivered.
 func attachDiscordClip(client webhook.Client, msg *discord.Message, event models.Event, profile models.Discord, provider notifMeta) {
-	clip := getDiscordClip(event, profile.MaxClipSize, profile.CompressClip)
+	clip := getDiscordClip(event, clipOptions{
+		maxMB:    profile.MaxClipSize,
+		compress: profile.CompressClip,
+		reencode: profile.ReencodeClip,
+	})
 	if clip == nil {
 		return
 	}
@@ -158,6 +162,13 @@ var discordClips = struct {
 	m map[string]*discordClipEntry
 }{m: make(map[string]*discordClipEntry)}
 
+// clipOptions are the Discord profile settings that affect how a clip is prepared
+type clipOptions struct {
+	maxMB    int  // size limit in MB, 0 for the default
+	compress bool // re-encode clips that are too big or not H.264/AAC
+	reencode bool // always re-encode, for compatibility with phones
+}
+
 // loadDiscordClipFn prepares a clip. A variable so tests can replace it
 var loadDiscordClipFn = loadDiscordClip
 
@@ -169,12 +180,12 @@ var loadDiscordClipFn = loadDiscordClip
 //
 // The result is shared between Discord profiles with the same settings, so
 // the clip is only downloaded and re-encoded once per alert.
-func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
-	if maxMB <= 0 {
-		maxMB = defaultDiscordMaxClipMB
+func getDiscordClip(event models.Event, opts clipOptions) io.Reader {
+	if opts.maxMB <= 0 {
+		opts.maxMB = defaultDiscordMaxClipMB
 	}
 	src := clipSourceFor(event)
-	key := fmt.Sprintf("%s|%d|%t", src.key, maxMB, compress)
+	key := fmt.Sprintf("%s|%d|%t|%t", src.key, opts.maxMB, opts.compress, opts.reencode)
 
 	discordClips.Lock()
 	entry, found := discordClips.m[key]
@@ -187,7 +198,7 @@ func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
 	if found {
 		<-entry.done
 	} else {
-		prepareDiscordClipEntry(entry, event, src, maxMB, compress)
+		prepareDiscordClipEntry(entry, event, src, opts)
 		time.AfterFunc(discordClipCacheTTL, func() {
 			discordClips.Lock()
 			if discordClips.m[key] == entry {
@@ -206,7 +217,7 @@ func getDiscordClip(event models.Event, maxMB int, compress bool) io.Reader {
 // prepareDiscordClipEntry loads the clip into entry. done is always closed,
 // even if preparing the clip panics, so other profiles waiting on the same
 // clip are never left blocked
-func prepareDiscordClipEntry(entry *discordClipEntry, event models.Event, src clipSource, maxMB int, compress bool) {
+func prepareDiscordClipEntry(entry *discordClipEntry, event models.Event, src clipSource, opts clipOptions) {
 	defer close(entry.done)
 	defer func() {
 		if r := recover(); r != nil {
@@ -218,12 +229,12 @@ func prepareDiscordClipEntry(entry *discordClipEntry, event models.Event, src cl
 				Msg("Unable to prepare clip, alert sent without it")
 		}
 	}()
-	entry.data = loadDiscordClipFn(event, src, maxMB, compress)
+	entry.data = loadDiscordClipFn(event, src, opts)
 }
 
 // loadDiscordClip downloads the alert clip from Frigate and prepares it for
 // upload. Returns nil if the clip can't be used.
-func loadDiscordClip(event models.Event, src clipSource, maxMB int, compress bool) []byte {
+func loadDiscordClip(event models.Event, src clipSource, opts clipOptions) []byte {
 	data := fetchClip(src)
 	if len(data) == 0 {
 		log.Warn().
@@ -233,9 +244,9 @@ func loadDiscordClip(event models.Event, src clipSource, maxMB int, compress boo
 		return nil
 	}
 	// Discord's limits are in decimal megabytes
-	limit := maxMB * 1000 * 1000
+	limit := opts.maxMB * 1000 * 1000
 
-	if !compress {
+	if !opts.compress && !opts.reencode {
 		if len(data) > limit {
 			log.Warn().
 				Str("event_id", event.ID).
@@ -248,7 +259,7 @@ func loadDiscordClip(event models.Event, src clipSource, maxMB int, compress boo
 		return data
 	}
 
-	prepared, action, err := prepareClip(data, limit)
+	prepared, action, err := prepareClip(data, limit, opts.reencode)
 	if err != nil {
 		log.Warn().
 			Str("event_id", event.ID).
