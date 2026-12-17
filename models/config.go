@@ -150,6 +150,7 @@ type Discord struct {
 	SendClip     bool   `koanf:"send_clip" json:"send_clip,omitempty" doc:"Add the video clip to the alert, in addition to the snapshot. The alert is sent first and the clip is added once the event or review ends" default:"false"`
 	MaxClipSize  int    `koanf:"max_clip_size" json:"max_clip_size,omitempty" minimum:"0" doc:"Largest clip to upload, in MB (1,000,000 bytes). Larger clips are compressed if compress_clip is enabled, otherwise skipped. Discord's default upload limit is 20 MB" default:"20"`
 	CompressClip bool   `koanf:"compress_clip" json:"compress_clip,omitempty" doc:"Re-encode clips with ffmpeg when they're larger than max_clip_size or not H.264/AAC, so they fit and play inline in Discord" default:"false"`
+	ReencodeClip bool   `koanf:"reencode_clip" json:"reencode_clip,omitempty" doc:"Always re-encode clips with ffmpeg to standard H.264 (High profile, up to 1080p, constant frame rate) for the best compatibility with phones. Fixes clips that freeze on iPhone" default:"false"`
 }
 
 type Gotify struct {

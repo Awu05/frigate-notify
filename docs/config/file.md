@@ -508,6 +508,13 @@ alerts:
     - Clips that already fit with H.264 video but other audio (ex. G.711 A-law from many cameras) keep their video unchanged and only have the audio converted to AAC. This is fast and doesn't affect video quality
     - Otherwise the clip is fully re-encoded: the bitrate is set from the clip length, and resolution is lowered (down to 360p) for long clips. Clips too long to fit at a watchable quality are still skipped
     - Requires `ffmpeg` in `PATH`. It is included in the Docker image
+- **reencode_clip** (Optional - Default: `false`)
+    - Env: `FN_ALERTS__DISCORD__REENCODE_CLIP`
+    - Set to `true` to always re-encode clips with ffmpeg, even when they already fit and use H.264/AAC. Works with or without `compress_clip`
+    - Output is standard H.264 that phones play reliably: High profile, level 4.1, up to 1080p, a constant frame rate (the source rate, max 30 fps) and a keyframe every 2 seconds
+    - Use this if clips play fine on desktop but freeze (audio plays, picture stuck) on iPhone. Camera H.264 streams, especially ones relayed through other software, can trip up the iPhone's hardware decoder
+    - Costs a few seconds of CPU per clip. This happens after the alert is sent, so it doesn't delay the notification
+    - Requires `ffmpeg` in `PATH`. It is included in the Docker image
 - **title** (Optional)
     - Env: `FN_ALERTS__DISCORD__TITLE`
     - Optionally overrride global message title for this notification provider
@@ -526,6 +533,7 @@ alerts:
     send_clip:
     max_clip_size:
     compress_clip:
+    reencode_clip:
     title:
     template:
 ```
