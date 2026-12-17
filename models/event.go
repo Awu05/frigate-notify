@@ -63,6 +63,7 @@ type ExtraFields struct {
 	FrigateMajorVersion int
 	EventLink           string
 	ReviewLink          string
+	ReviewID            string
 	CameraName          string
 	Audio               string
 }

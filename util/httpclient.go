@@ -40,6 +40,12 @@ func setUserAgent(req *http.Request) *http.Request {
 
 // HTTPGet is a simple HTTP client function to return page body
 func HTTPGet(url string, insecure bool, params string, headers ...map[string]string) ([]byte, error) {
+	return HTTPGetWithTimeout(url, insecure, time.Duration(HTTPTimeout)*time.Second, params, headers...)
+}
+
+// HTTPGetWithTimeout is HTTPGet with a custom request timeout, for slow
+// requests such as video clips that Frigate builds on demand
+func HTTPGetWithTimeout(url string, insecure bool, timeout time.Duration, params string, headers ...map[string]string) ([]byte, error) {
 	// Append HTTP params if any
 	if len(params) > 0 {
 		url = url + params
@@ -47,7 +53,7 @@ func HTTPGet(url string, insecure bool, params string, headers ...map[string]str
 
 	// New HTTP Client
 	client := &http.Client{
-		Timeout: time.Duration(HTTPTimeout) * time.Second,
+		Timeout: timeout,
 		Jar:     cookies,
 	}
 
@@ -116,8 +122,8 @@ func HTTPGet(url string, insecure bool, params string, headers ...map[string]str
 		return nil, err
 	}
 
-	// Skip logging contents of snapshot image
-	if strings.Contains(url, "snapshot.jpg") {
+	// Skip logging contents of snapshot images & video clips
+	if strings.Contains(url, "snapshot.jpg") || strings.Contains(url, "clip.mp4") {
 		log.Trace().
 			Int64("content_length", response.ContentLength).
 			Int("status_code", response.StatusCode).
