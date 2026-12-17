@@ -504,7 +504,8 @@ alerts:
 - **compress_clip** (Optional - Default: `false`)
     - Env: `FN_ALERTS__DISCORD__COMPRESS_CLIP`
     - Set to `true` to re-encode clips with ffmpeg when they're larger than `max_clip_size`, or use a codec Discord can't play inline (anything other than H.264 video with AAC or no audio)
-    - The bitrate is set from the clip length, and resolution is lowered (down to 360p) for long clips. Clips too long to fit at a watchable quality are still skipped
+    - Clips that already fit with H.264 video but other audio (ex. G.711 A-law from many cameras) keep their video unchanged and only have the audio converted to AAC. This is fast and doesn't affect video quality
+    - Otherwise the clip is fully re-encoded: the bitrate is set from the clip length, and resolution is lowered (down to 360p) for long clips. Clips too long to fit at a watchable quality are still skipped
     - Requires `ffmpeg` in `PATH`. It is included in the Docker image
 - **title** (Optional)
     - Env: `FN_ALERTS__DISCORD__TITLE`

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/0x2142/frigate-notify/config"
@@ -126,12 +127,12 @@ func TestCompressClip(t *testing.T) {
 	if len(data) <= limit {
 		t.Fatalf("test clip too small to exercise compression: %d bytes", len(data))
 	}
-	out, reencoded, err := prepareClip(data, limit)
+	out, action, err := prepareClip(data, limit)
 	if err != nil {
 		t.Fatalf("prepareClip: %v", err)
 	}
-	if !reencoded {
-		t.Error("expected clip to be re-encoded")
+	if action != clipReencoded {
+		t.Errorf("action = %v, want clipReencoded", action)
 	}
 	if len(out) == 0 || len(out) > limit {
 		t.Errorf("compressed size = %d, want 1..%d", len(out), limit)
@@ -140,11 +141,11 @@ func TestCompressClip(t *testing.T) {
 
 func TestPrepareClipUnchangedWhenPlayable(t *testing.T) {
 	data := makeTestClip(t, 2, "500k")
-	out, reencoded, err := prepareClip(data, 10*1024*1024)
+	out, action, err := prepareClip(data, 10*1024*1024)
 	if err != nil {
 		t.Fatalf("prepareClip: %v", err)
 	}
-	if reencoded || !bytes.Equal(out, data) {
+	if action != clipUnchanged || !bytes.Equal(out, data) {
 		t.Error("expected H.264/AAC clip under the limit to be returned unchanged")
 	}
 }
@@ -163,12 +164,12 @@ func TestPrepareClipConvertsCodec(t *testing.T) {
 	}
 	data, _ := os.ReadFile(src)
 
-	out, reencoded, err := prepareClip(data, 10*1024*1024)
+	out, action, err := prepareClip(data, 10*1024*1024)
 	if err != nil {
 		t.Fatalf("prepareClip: %v", err)
 	}
-	if !reencoded {
-		t.Fatal("expected MPEG-4 clip to be re-encoded")
+	if action != clipReencoded {
+		t.Fatalf("action = %v, want clipReencoded for MPEG-4 video", action)
 	}
 	dst := filepath.Join(t.TempDir(), "out.mp4")
 	os.WriteFile(dst, out, 0o600)
@@ -278,5 +279,112 @@ func TestGetDiscordClipShared(t *testing.T) {
 	getDiscordClip(event, 10, false)
 	if requests != 2 {
 		t.Errorf("clip downloaded %d times after new settings, want 2", requests)
+	}
+}
+
+// makeAlawClip renders an H.264 clip with G.711 A-law audio, like many cameras
+// record. MP4 can't hold A-law, so it's written as MOV (ffmpeg probes either)
+func makeAlawClip(t *testing.T, seconds int, bitrate string) (ffmpeg string, data []byte) {
+	t.Helper()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	out := filepath.Join(t.TempDir(), "alaw.mp4")
+	cmd := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=15",
+		"-f", "lavfi", "-i", "sine=f=440:sample_rate=8000",
+		"-t", strconv.Itoa(seconds), "-shortest",
+		"-c:v", "libx264", "-preset", "ultrafast", "-b:v", bitrate,
+		"-c:a", "pcm_alaw", "-ar", "8000", "-ac", "1",
+		"-f", "mov", out)
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("creating A-law test clip: %v: %s", err, msg)
+	}
+	data, err = os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("reading test clip: %v", err)
+	}
+	return ffmpeg, data
+}
+
+// videoMD5 returns ffmpeg's MD5 of the clip's video packets (stream copied, not decoded)
+func videoMD5(t *testing.T, ffmpeg string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	os.WriteFile(path, data, 0o600)
+	out, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
+		"-i", path, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-").CombinedOutput()
+	if err != nil {
+		t.Fatalf("hashing video stream: %v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// H.264 + A-law under the limit: the video must be kept as-is and only the
+// audio converted to AAC
+func TestPrepareClipConvertsAudioOnly(t *testing.T) {
+	ffmpeg, data := makeAlawClip(t, 3, "500k")
+
+	out, action, err := prepareClip(data, 10*1024*1024)
+	if err != nil {
+		t.Fatalf("prepareClip: %v", err)
+	}
+	if action != clipAudioConverted {
+		t.Fatalf("action = %v, want clipAudioConverted", action)
+	}
+
+	path := filepath.Join(t.TempDir(), "out.mp4")
+	os.WriteFile(path, out, 0o600)
+	info, err := probeClip(ffmpeg, path)
+	if err != nil {
+		t.Fatalf("probing output: %v", err)
+	}
+	if info.videoCodec != "h264" || info.audioCodec != "aac" {
+		t.Errorf("output codecs video=%q audio=%q, want h264 and aac", info.videoCodec, info.audioCodec)
+	}
+	if videoMD5(t, ffmpeg, data) != videoMD5(t, ffmpeg, out) {
+		t.Error("video stream was re-encoded, expected it to be copied unchanged")
+	}
+}
+
+// H.264 + A-law over the limit still needs a full re-encode
+func TestPrepareClipReencodesOversizedAlaw(t *testing.T) {
+	_, data := makeAlawClip(t, 10, "4M")
+	const limit = 1024 * 1024
+	if len(data) <= limit {
+		t.Fatalf("test clip too small to exercise compression: %d bytes", len(data))
+	}
+
+	out, action, err := prepareClip(data, limit)
+	if err != nil {
+		t.Fatalf("prepareClip: %v", err)
+	}
+	if action != clipReencoded {
+		t.Errorf("action = %v, want clipReencoded", action)
+	}
+	if len(out) == 0 || len(out) > limit {
+		t.Errorf("compressed size = %d, want 1..%d", len(out), limit)
+	}
+}
+
+func TestClipInfoAudioPlayable(t *testing.T) {
+	tests := []struct {
+		info     clipInfo
+		audio    bool
+		playable bool
+	}{
+		{clipInfo{videoCodec: "h264"}, true, true},
+		{clipInfo{videoCodec: "h264", audioCodec: "aac"}, true, true},
+		{clipInfo{videoCodec: "h264", audioCodec: "pcm_alaw"}, false, false},
+		{clipInfo{videoCodec: "hevc", audioCodec: "aac"}, true, false},
+	}
+	for _, tt := range tests {
+		if got := tt.info.audioPlayable(); got != tt.audio {
+			t.Errorf("%+v audioPlayable() = %v, want %v", tt.info, got, tt.audio)
+		}
+		if got := tt.info.playable(); got != tt.playable {
+			t.Errorf("%+v playable() = %v, want %v", tt.info, got, tt.playable)
+		}
 	}
 }

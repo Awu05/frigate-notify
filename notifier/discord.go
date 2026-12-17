@@ -234,7 +234,7 @@ func loadDiscordClip(event models.Event, maxMB int, compress bool) []byte {
 		return data
 	}
 
-	prepared, reencoded, err := prepareClip(data, limit)
+	prepared, action, err := prepareClip(data, limit)
 	if err != nil {
 		log.Warn().
 			Str("event_id", event.ID).
@@ -245,7 +245,15 @@ func loadDiscordClip(event models.Event, maxMB int, compress bool) []byte {
 			Msg("Unable to compress clip, alert sent without it")
 		return nil
 	}
-	if reencoded {
+	switch action {
+	case clipAudioConverted:
+		log.Info().
+			Str("event_id", event.ID).
+			Str("provider", "Discord").
+			Int("original_bytes", len(data)).
+			Int("converted_bytes", len(prepared)).
+			Msg("Clip audio converted to AAC for Discord")
+	case clipReencoded:
 		log.Info().
 			Str("event_id", event.ID).
 			Str("provider", "Discord").
