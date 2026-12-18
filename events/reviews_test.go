@@ -159,3 +159,68 @@ func TestSelectReviewDetectionsFetchError(t *testing.T) {
 		t.Fatalf("expected only person-1, got %+v", detections)
 	}
 }
+
+// With notify_once, a review only notifies once, even when new objects enter
+// an allowed zone later in the same review
+func TestClaimReviewNotificationNotifyOnce(t *testing.T) {
+	setupReviewTest(t) // notify_once enabled
+
+	first := []models.Event{{ID: "person-1", Zones: []string{"front_area"}, CurrentZones: []string{"front_area"}}}
+	if !claimReviewNotification("review-6", first) {
+		t.Fatal("first eligible detection in a review should notify")
+	}
+
+	second := []models.Event{{ID: "person-2", Zones: []string{"front_area"}, CurrentZones: []string{"front_area"}}}
+	if claimReviewNotification("review-6", second) {
+		t.Error("a later detection in the same review should not notify again with notify_once")
+	}
+	if getCachebyID("person-2") == nil {
+		t.Error("suppressed detection should still be recorded as alerted")
+	}
+
+	// A different review still notifies
+	third := []models.Event{{ID: "person-3", Zones: []string{"front_area"}, CurrentZones: []string{"front_area"}}}
+	if !claimReviewNotification("review-7", third) {
+		t.Error("a new review should notify")
+	}
+}
+
+// Without notify_once, new detections in the same review keep notifying
+func TestClaimReviewNotificationWithoutNotifyOnce(t *testing.T) {
+	setupReviewTest(t)
+	config.ConfigData.Alerts.General.NotifyOnce = false
+
+	if !claimReviewNotification("review-8", []models.Event{{ID: "a", CurrentZones: []string{"front_area"}}}) {
+		t.Fatal("first detection should notify")
+	}
+	if !claimReviewNotification("review-8", []models.Event{{ID: "b", CurrentZones: []string{"front_area"}}}) {
+		t.Error("without notify_once, a new detection in the same review should notify")
+	}
+}
+
+// End-to-end selection + claim: second poll of a review that gained a new
+// eligible person sends nothing with notify_once
+func TestReviewSecondPersonNotifyOnce(t *testing.T) {
+	setupReviewTest(t)
+
+	person1 := models.Event{ID: "person-1", Camera: "front", Label: "person", HasSnapshot: true, Zones: []string{"front_area"}}
+	person2 := models.Event{ID: "person-2", Camera: "front", Label: "person", HasSnapshot: true, Zones: []string{"front_area"}}
+	fetch := fakeFetch(map[string]models.Event{"person-1": person1, "person-2": person2})
+
+	// First poll: only person-1 so far
+	review := models.Review{ID: "review-9", Camera: "front"}
+	review.Data.Detections = []string{"person-1"}
+	if d := selectReviewDetections(review, fetch); len(d) != 1 || !claimReviewNotification(review.ID, d) {
+		t.Fatal("first poll should notify for person-1")
+	}
+
+	// Later poll: person-2 joined the same review
+	review.Data.Detections = []string{"person-1", "person-2"}
+	d := selectReviewDetections(review, fetch)
+	if len(d) != 1 || d[0].ID != "person-2" {
+		t.Fatalf("expected only person-2 to be newly eligible, got %+v", d)
+	}
+	if claimReviewNotification(review.ID, d) {
+		t.Error("second person in the same review should not send another notification")
+	}
+}

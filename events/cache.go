@@ -102,6 +102,23 @@ func zoneAlreadyAlerted(event models.Event) bool {
 	return true
 }
 
+// reviewCacheKey is the zone cache key used to record that a review notified.
+// Review IDs and event IDs share the cache, so reviews get a prefix
+func reviewCacheKey(id string) string {
+	return "review:" + id
+}
+
+// setReviewAlerted records that a notification was sent for a review
+func setReviewAlerted(id string) {
+	zoneCache.Set(reviewCacheKey(id), []string{"alerted"})
+}
+
+// reviewAlreadyAlerted reports whether a notification was already sent for a review
+func reviewAlreadyAlerted(id string) bool {
+	_, ok := zoneCache.Get(reviewCacheKey(id))
+	return ok
+}
+
 // Remove zone alert cache for event ID
 func delZoneAlerted(event models.Event) {
 	zoneCache.Delete(event.ID)
