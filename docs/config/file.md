@@ -221,6 +221,7 @@ All alert providers (Discord, Gotify, etc) also support optional filters & the a
     - Env: `FN_ALERTS__GENERAL__NOTIFY_ONCE`
     - By default, each Frigate event may generate several notifications as the object changes zones, etc
     - Set this to `true` to only notify once per event
+    - In `reviews` mode this also means once per review: if more objects enter an allowed zone while the review is still open (ex. a second person, or someone arriving after a car), no additional notification is sent
 - **notify_detections** (Optional - Default: `false`)
     - Env: `FN_ALERTS__GENERAL__NOTIFY_DETECTIONS`
     - Only used when app `mode` is `reviews`

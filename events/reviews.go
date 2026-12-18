@@ -74,15 +74,40 @@ func processReview(review models.Review) {
 		return
 	}
 
-	// Mark zones as alerted only for detections included in this notification.
-	// Detections that were filtered out are not cached, so they can still alert
-	// later if they move into an allowed zone or gain a matching sub label.
-	for _, detection := range detections {
-		setZoneAlerted(detection)
+	if !claimReviewNotification(review.ID, detections) {
+		log.Info().
+			Str("review_id", review.ID).
+			Msg("Review dropped - Already notified & notify_once is set")
+		return
 	}
 
 	// Send alert with snapshot
 	notifier.SendAlert(detections)
+}
+
+// claimReviewNotification decides whether eligible detections in a review
+// should send a notification, and records them as alerted.
+//
+// Detections are marked as alerted only when they're included in a decision,
+// so filtered detections can still alert later (ex. after moving into an
+// allowed zone or gaining a matching sub label).
+//
+// With notify_once, a review only notifies once. Frigate keeps a review open
+// while activity continues, so a second person (or the same person's dog)
+// entering an allowed zone later would otherwise send another notification
+// for the same review. Those later detections are recorded as alerted
+// without sending anything.
+func claimReviewNotification(reviewID string, detections []models.Event) bool {
+	alreadyNotified := config.ConfigData.Alerts.General.NotifyOnce && reviewAlreadyAlerted(reviewID)
+
+	for _, detection := range detections {
+		setZoneAlerted(detection)
+	}
+	if alreadyNotified {
+		return false
+	}
+	setReviewAlerted(reviewID)
+	return true
 }
 
 // fetchDetection retrieves detailed information for a single detection from Frigate
